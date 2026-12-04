@@ -103,8 +103,9 @@ interface UrgentDataTransport
     writes. A transport that is closed meanwhile is never written to.
 
     Returns: true when the byte was sent; false when the socket's send buffer
-    is full and nothing was sent (the connection is unaffected, e.g. for an
-    in-band message instead, which waits for room).
+    is full (`EAGAIN`, or `ENOBUFS` on macOS) and nothing was sent (the
+    connection is unaffected, e.g. for an in-band message instead, which
+    waits for room).
     Throws: `dbwire.exception.ConnectionException` if the send fails or the
     transport is closed; `dbwire.exception.ClientException` if
     `canSendUrgent` is false.

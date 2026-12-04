@@ -172,12 +172,13 @@ final class PhobosTransport : Transport, WaitableTransport, PeerCredentials, Urg
                         return true;
                     if (n != Socket.ERROR)
                         throw new ConnectionException("Socket send (urgent data) sent nothing");
-                    import core.stdc.errno : EINTR, errno;
+                    import core.stdc.errno : EINTR, ENOBUFS, errno;
 
-                    if ((()@trusted => errno)() == EINTR)
+                    const e = (() @trusted => errno)();
+                    if (e == EINTR)
                         continue;
-                    if (wouldHaveBlocked())
-                        return false; // the send buffer is full
+                    if (wouldHaveBlocked() || e == ENOBUFS)
+                        return false; // the send buffer is full (macOS reports ENOBUFS for that)
                     throw new ConnectionException("Socket send (urgent data) failed: " ~ lastSocketError());
                 }
             }

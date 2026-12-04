@@ -149,7 +149,7 @@ final class VibeTransport : Transport, WaitableTransport, PeerCredentials, Urgen
             throw new ConnectionException("The connection is closed");
         version (Posix)
         {
-            import core.stdc.errno : EAGAIN, EINTR, errno, EWOULDBLOCK;
+            import core.stdc.errno : EAGAIN, EINTR, ENOBUFS, errno, EWOULDBLOCK;
             import core.sys.posix.sys.socket : MSG_OOB, send;
             import std.socket : lastSocketError;
 
@@ -184,8 +184,8 @@ final class VibeTransport : Transport, WaitableTransport, PeerCredentials, Urgen
                 const e = (() @trusted => errno)();
                 if (e == EINTR)
                     continue;
-                if (e == EAGAIN || e == EWOULDBLOCK)
-                    return false; // the send buffer is full (eventcore's sockets don't block)
+                if (e == EAGAIN || e == EWOULDBLOCK || e == ENOBUFS)
+                    return false; // the send buffer is full (eventcore's sockets don't block; macOS: ENOBUFS)
                 throw new ConnectionException("Socket send (urgent data) failed: " ~ lastSocketError());
             }
         }
