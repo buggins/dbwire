@@ -6,16 +6,22 @@ All notable changes to dbwire are documented here. The format follows
 
 ## Unreleased
 
+## 0.9.11 — 2026-12-04
+
+TCP urgent data for Oracle Database's out-of-band breaks.
+
 ### Added
 
-- `dbwire:io`: `UrgentDataTransport`, an optional transport interface that
-  sends one byte of TCP urgent data (`MSG_OOB`), for Oracle Database's
-  out-of-band breaks (#107). `sendUrgent` never blocks (false when the send
-  buffer is full) and may be called from another thread or task while the
-  owner reads; a transport closed meanwhile is never written to. The Phobos
-  and vibe.d transports implement it; `canSendUrgent` is true for TCP sockets
-  on POSIX systems, false for Unix-domain sockets and on Windows. TLS
-  transports don't implement it.
+- `dbwire:io`: `UrgentDataTransport`, an optional transport interface that sends
+  one byte of TCP urgent data (`MSG_OOB`), for Oracle Database's out-of-band
+  breaks (#107, PR #114). `sendUrgent` never blocks (false when the send buffer
+  is full) and may be called from another thread (thread mode) or another task
+  of the connection's thread (fiber mode) while the owner reads; a transport
+  closed meanwhile is never written to. The Phobos and vibe.d transports
+  implement it; `canSendUrgent` is true for TCP sockets on POSIX systems, false
+  for Unix-domain sockets and on Windows. TLS transports don't implement it.
+  Some networks drop urgent data (Docker's userland proxy for published ports
+  does), so a protocol must cope with a byte that never arrives.
 
 ## 0.9.10 — 2026-11-26
 
@@ -27,8 +33,9 @@ A TLS fix for waiting on data.
   records already read into the input buffer but not decrypted yet (e.g. a
   second record that arrived with the first): they reported no data, and
   `waitForData` waited for the socket until its timeout, although `read()`
-  would have returned at once (#103, PR #104). Found through mssql-native's command
-  timeout, whose wait for the server's cancel acknowledgement timed out.
+  would have returned at once (#103, PR #104). Found through mssql-native's
+  command timeout, whose wait for the server's cancel acknowledgement timed
+  out.
 
 ## 0.9.9 — 2026-11-23
 
