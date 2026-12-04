@@ -8,7 +8,7 @@ $(UL
         which tries several hosts in turn.)
     $(LI `dbwire.client.pool`: `PoolCore`, the connector-neutral core of a
         connection pool for thread and fiber mode, with `Poolable`,
-        `PoolLease` and `PoolOptions`.)
+        `IdleCheck`, `PoolLease` and `PoolOptions`.)
 )
 
 Copyright: Copyright © 2026, Vadim Lopatin

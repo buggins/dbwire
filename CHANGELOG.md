@@ -6,6 +6,17 @@ All notable changes to dbwire are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- `dbwire:client`: `IdleCheck`, an optional interface for pooled
+  connections: `PoolCore.acquire` calls `idleConnectionAlive()` for every
+  idle connection before handing it out, and closes and replaces one the
+  server ended while it sat in the pool (a killed session, an idle-session
+  timeout, a restart, a dropped NAT mapping), which used to fail the
+  borrower's first call unless it was idle longer than `pingAfterIdle`
+  (#102). A separate interface, so `Poolable` implementations keep
+  compiling.
+
 ## 0.9.11 — 2026-12-04
 
 TCP urgent data for Oracle Database's out-of-band breaks.
