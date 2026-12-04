@@ -6,16 +6,22 @@ All notable changes to dbwire are documented here. The format follows
 
 ## Unreleased
 
+## 0.9.12 — 2026-12-04
+
+A cheap check of idle pooled connections before they are handed out.
+
 ### Added
 
-- `dbwire:client`: `IdleCheck`, an optional interface for pooled
-  connections: `PoolCore.acquire` calls `idleConnectionAlive()` for every
-  idle connection before handing it out, and closes and replaces one the
-  server ended while it sat in the pool (a killed session, an idle-session
-  timeout, a restart, a dropped NAT mapping), which used to fail the
-  borrower's first call unless it was idle longer than `pingAfterIdle`
-  (#102). A separate interface, so `Poolable` implementations keep
-  compiling.
+- `dbwire:client`: `IdleCheck`, an optional interface for pooled connections:
+  `PoolCore.acquire` calls `idleConnectionAlive()` for every idle connection
+  before handing it out, and closes and replaces one the server ended while it
+  sat in the pool (a killed session, an idle-session timeout, a restart, a
+  dropped NAT mapping), which used to fail the borrower's first call unless it
+  was idle longer than `pingAfterIdle` (#102, PR #117). False or a `DbException`
+  replaces the connection; other exceptions (e.g. an interrupted vibe.d task)
+  close it and reach the caller, as with `ping`. The method must not block: it
+  looks only at data that has already arrived. A separate interface, so
+  `Poolable` implementations keep compiling.
 
 ## 0.9.11 — 2026-12-04
 
