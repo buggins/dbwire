@@ -71,6 +71,7 @@ private int runAll()
         Test("end of stream", &testEndOfStream),
         Test("receive timeout", &testReceiveTimeout),
         Test("waitForData: timeout, data, other tasks run", &testWaitForData),
+        Test("urgent data (MSG_OOB)", &testUrgentData),
         Test("connection refused", &testRefused),
         Test("Unix-domain sockets: two at once, peer user, abstract refused", &testUnixSockets),
         Test("waiting does not block the event loop", &testConcurrentReads),
@@ -443,6 +444,51 @@ private void testWaitForData()
     ticker.join();
     check(ticks == 5, "the other task did not run while waiting");
     check(readSome(transport, 1) == [7], "reply differs");
+}
+
+// The server reports the byte it got out of band (0: none within 5 s) (#107)
+private void testUrgentData()
+{
+    static void reportUrgent(Socket s)
+    {
+        import std.socket : SocketFlags;
+
+        ubyte[1] reply = [0];
+        const deadline = MonoTime.currTime + 5.seconds;
+        while (MonoTime.currTime < deadline)
+        {
+            if (s.receive(reply[], SocketFlags.OOB) == 1)
+                break;
+            Thread.sleep(1.msecs); // a plain thread, not a task
+        }
+        s.send(reply[]);
+        ubyte[1] b;
+        s.receive(b[]); // until the client closes
+    }
+
+    auto server = new TestServer(&reportUrgent);
+    scope (exit)
+        server.stop();
+    auto transport = server.connect();
+    scope (exit)
+        transport.close();
+    auto urgent = cast(UrgentDataTransport) transport;
+    check(urgent !is null, "the vibe transport has no UrgentDataTransport");
+    version (Posix)
+    {
+        check(urgent.canSendUrgent, "the vibe transport can't send urgent data");
+        check(urgent.sendUrgent('!'), "sendUrgent reported a full send buffer");
+        check(readSome(transport, 1) == ['!'], "the server didn't get the urgent byte");
+        transport.close();
+        check(collectException!ConnectionException(urgent.sendUrgent('!')) !is null,
+                "sendUrgent on a closed transport didn't refuse");
+    }
+    else
+    {
+        check(!urgent.canSendUrgent, "urgent data on Windows");
+        check(collectException!ClientException(urgent.sendUrgent('!')) !is null, "sendUrgent didn't refuse");
+        check(readSome(transport, 1) == [0], "the server got an urgent byte");
+    }
 }
 
 private void testRefused()

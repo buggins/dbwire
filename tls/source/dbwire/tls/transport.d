@@ -1023,6 +1023,14 @@ private bool isIpLiteral(string name) @safe pure nothrow @nogc
     return parts == 4 && digits > 0;
 }
 
+// Urgent data would bypass the TLS stream: TLS transports don't offer it, so connectors fall back (#107)
+@safe unittest
+{
+    import dbwire.io.transport : UrgentDataTransport;
+
+    static assert(!is(TlsTransport : UrgentDataTransport));
+}
+
 @safe unittest
 {
     assert(isIpLiteral("127.0.0.1"));

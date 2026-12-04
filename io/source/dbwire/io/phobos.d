@@ -6,25 +6,42 @@ License:   $(LINK2 https://www.boost.org/LICENSE_1_0.txt, Boost License 1.0).
 +/
 module dbwire.io.phobos;
 
+import core.sync.mutex : Mutex;
 import core.time : Duration;
 import std.socket;
 
 import dbwire.exception : ClientException, ConnectionException;
 import dbwire.io.backend : clampWait, IoBackend, IoLock, longestWait, PoolSync, SleepingBackend;
-import dbwire.io.transport : Transport, WaitableTransport;
+import dbwire.io.transport : Transport, UrgentDataTransport, WaitableTransport;
 import dbwire.io.unixsocket : displayPath, PeerCredentials, socketPeerUserId, UnixSocketBackend;
 
+// MSG_DONTWAIT: druntime defines it for some BSDs and Solaris only
+version (Posix)
+{
+    static if (__traits(compiles, { import core.sys.posix.sys.socket : MSG_DONTWAIT; }))
+        private import core.sys.posix.sys.socket : msgDontWait = MSG_DONTWAIT;
+    else version (linux)
+            private enum int msgDontWait = 0x40;
+        else version (Darwin)
+            private enum int msgDontWait = 0x80;
+        else
+        static assert(false, "MSG_DONTWAIT is unknown for this system");
+}
+
 /// `Transport` over a connected, blocking `std.socket.Socket` (TCP or Unix-domain).
-final class PhobosTransport : Transport, WaitableTransport, PeerCredentials
+final class PhobosTransport : Transport, WaitableTransport, PeerCredentials, UrgentDataTransport
 {
     private Socket socket;
     private SocketSet readable; // for select() on the reading side; created on first use
+    private bool closed; // set by close(); read and written under `closeLock`
+    private Mutex closeLock; // keeps sendUrgent from another thread apart from close (#107)
 
     /// Wraps an already connected socket. The transport takes ownership of it.
     this(Socket socket) @safe
     {
         assert(socket !is null);
         this.socket = socket;
+        closeLock = new Mutex;
     }
 
     override size_t read(scope ubyte[] buffer) @safe
@@ -99,19 +116,83 @@ final class PhobosTransport : Transport, WaitableTransport, PeerCredentials
         }
     }
 
-    override void close() @safe nothrow
+    /// TCP sockets on POSIX systems can send urgent data (#107).
+    @property bool canSendUrgent() @safe nothrow
     {
-        try
+        version (Windows)
+            return false;
+        else
         {
-            if (socket.isAlive)
+            import std.exception : assumeWontThrow;
+
+            const family = assumeWontThrow(socket.addressFamily); // returns a stored field
+            return family == AddressFamily.INET || family == AddressFamily.INET6;
+        }
+    }
+
+    /++
+    Sends `b` as TCP urgent data (`MSG_OOB`), with `MSG_DONTWAIT`: the socket
+    blocks for the owner's reads and writes, but a cancel from another thread
+    must not wait for room in a full send buffer.
+    +/
+    bool sendUrgent(ubyte b) @safe
+    {
+        if (!canSendUrgent)
+            throw new ClientException("This transport can't send urgent data");
+        version (Posix)
+        {
+            import std.socket : lastSocketError, wouldHaveBlocked;
+
+            enum flags = cast(SocketFlags)(SocketFlags.OOB | msgDontWait);
+            ubyte[1] data = [b];
+            // under closeLock, as close(): the socket can't be closed (and its descriptor reused) meanwhile
+            closeLock.lock_nothrow();
+            scope (exit)
+                closeLock.unlock_nothrow();
             {
-                socket.shutdown(SocketShutdown.BOTH);
-                socket.close();
+                if (closed)
+                    throw new ConnectionException("The connection is closed");
+                for (;;)
+                {
+                    const n = socket.send(data[], flags);
+                    if (n == 1)
+                        return true;
+                    if (n != Socket.ERROR)
+                        throw new ConnectionException("Socket send (urgent data) sent nothing");
+                    import core.stdc.errno : EINTR, errno;
+
+                    if ((()@trusted => errno)() == EINTR)
+                        continue;
+                    if (wouldHaveBlocked())
+                        return false; // the send buffer is full
+                    throw new ConnectionException("Socket send (urgent data) failed: " ~ lastSocketError());
+                }
             }
         }
-        catch (Exception)
+        else
+            return false; // not reached: canSendUrgent is false here
+    }
+
+    override void close() @safe nothrow
+    {
+        // under closeLock, as sendUrgent from another thread (#107)
+        closeLock.lock_nothrow();
+        scope (exit)
+            closeLock.unlock_nothrow();
         {
-            // closing is best effort
+            closed = true;
+            try
+            {
+                if (socket.isAlive)
+                {
+                    socket.shutdown(SocketShutdown.BOTH);
+                    socket.close();
+                }
+            }
+            catch (Exception)
+            {
+                // closing is best effort
+            }
         }
     }
 
@@ -410,6 +491,85 @@ private string portString(ushort port) @safe pure
     assert(client.connected);
 }
 
+// Urgent data (#107): the peer gets the byte out of band, and the normal stream around it stays intact; not on
+// Windows
+@safe unittest
+{
+    import core.time : MonoTime, seconds;
+    import std.exception : collectException;
+
+    auto listener = new TcpSocket;
+    listener.bind(new InternetAddress("127.0.0.1", InternetAddress.PORT_ANY));
+    scope (exit)
+        listener.close();
+    listener.listen(1);
+    const port = (cast(InternetAddress) listener.localAddress).port;
+    auto client = new PhobosBackend().connect("127.0.0.1", port, 5.seconds);
+    scope (exit)
+        client.close();
+    auto server = listener.accept();
+    scope (exit)
+        server.close();
+
+    auto urgent = cast(UrgentDataTransport) client;
+    assert(urgent !is null);
+    version (Windows)
+    {
+        import std.exception : assertThrown;
+
+        assert(!urgent.canSendUrgent);
+        assertThrown!ClientException(urgent.sendUrgent('!'));
+    }
+    else
+    {
+        import core.time : msecs;
+        import std.exception : assertThrown;
+
+        assert(urgent.canSendUrgent);
+        client.write(['a']);
+        assert(urgent.sendUrgent('!'));
+        client.write(['b']);
+        // the urgent pointer may arrive before the byte: wait for the exceptional condition, retry until it's there
+        const deadline = MonoTime.currTime + 5.seconds;
+        auto exceptional = new SocketSet;
+        ubyte[1] oob;
+        ptrdiff_t n;
+        while ((n = server.receive(oob[], SocketFlags.OOB)) != 1 && MonoTime.currTime < deadline)
+        {
+            exceptional.reset();
+            exceptional.add(server);
+            Socket.select(null, null, exceptional, 10.msecs);
+        }
+        assert(n == 1 && oob[0] == '!', "no urgent byte");
+        ubyte[2] normal;
+        size_t got;
+        while (got < normal.length)
+        {
+            const r = server.receive(normal[got .. $]);
+            assert(r > 0);
+            got += r;
+        }
+        assert(normal == ['a', 'b']);
+
+        // a full send buffer (the server doesn't read): false at once, nothing sent, instead of blocking
+        client.setTimeouts(Duration.zero, 100.msecs); // the filling writes give up
+        auto chunk = new ubyte[64 * 1024];
+        foreach (i; 0 .. 10_000)
+        {
+            if (collectException!ConnectionException(client.write(chunk)) !is null)
+                break;
+        }
+        client.setTimeouts(Duration.zero, 3.seconds); // a blocking send would wait this long
+        const start = MonoTime.currTime;
+        assert(!urgent.sendUrgent('!'), "an urgent byte went into a full send buffer");
+        assert(MonoTime.currTime - start < 1.seconds);
+
+        // closed: refused, the socket is never written to
+        client.close();
+        assertThrown!ConnectionException(urgent.sendUrgent('!'));
+    }
+}
+
 // Unix-domain sockets: round trip, the peer's user id, a missing socket, an abstract socket (Linux)
 static if (is(UnixAddress))
     @safe unittest
@@ -434,6 +594,7 @@ static if (is(UnixAddress))
             auto client = connectUnixSocket(new PhobosBackend, path, 5.seconds);
             scope (exit)
                 client.close();
+            assert(!(cast(UrgentDataTransport) client).canSendUrgent); // TCP only (#107)
             auto server = listener.accept();
             scope (exit)
                 server.close();
