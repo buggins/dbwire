@@ -12,7 +12,8 @@ loops; the limits apply per thread. Which mode a call uses follows the pool's
 
 Idle connections are checked lazily, when connections are taken or returned,
 so the pool needs no background thread or timer, and it never does I/O while
-holding its lock.
+holding its lock. A connection class that also implements `IdleCheck` gets a
+cheap check of every idle connection before it is handed out.
 
 Copyright: Copyright © 2026, Vadim Lopatin
 License:   $(LINK2 https://www.boost.org/LICENSE_1_0.txt, Boost License 1.0).
@@ -42,6 +43,30 @@ interface Poolable
 
     /// Closes the connection.
     void close() @safe nothrow;
+}
+
+/++
+An optional, cheap check of an idle connection, which `PoolCore.acquire` runs
+before it hands the connection out (before any `Poolable.ping`; #102). It
+catches connections the server ended while they sat in the pool (a killed
+session, an idle-session timeout, a server restart, a dropped NAT mapping),
+which would otherwise fail the borrower's first call.
+
+A separate interface, so that connection classes written for `Poolable` alone
+keep compiling.
++/
+interface IdleCheck
+{
+    /++
+    Whether the idle connection is still usable: false when the server ended
+    the session while it was idle. It must not block on the network: look
+    only at what has already arrived (`Transport.dataAvailable`), and read
+    only what the protocol allows on an idle connection (e.g. PostgreSQL's
+    asynchronous messages); anything else, the end of the stream included,
+    means false. A `DbException` counts as false; other exceptions (e.g. an
+    interrupted vibe.d task) reach `PoolCore.acquire`'s caller.
+    +/
+    bool idleConnectionAlive() @safe;
 }
 
 /// Opens a new connection for the pool, or throws.
@@ -183,8 +208,9 @@ final class PoolCore
     /++
     Takes a connection from the pool, opening a new one if none is idle and
     the limit allows it; otherwise waits up to `PoolOptions.waitTimeout`.
-    Connections idle for longer than `PoolOptions.pingAfterIdle` are pinged
-    first; one that fails is closed and replaced.
+    An idle connection that implements `IdleCheck` is checked first, and one
+    idle for longer than `PoolOptions.pingAfterIdle` is pinged; one that fails
+    either is closed and replaced.
 
     Throws: `ClientException` if the pool is closed or no connection became
     free in time; the factory's exception when a new connection can't be opened.
@@ -417,10 +443,25 @@ private final class SubPool
                 }
             }
 
-            if (idleFor < options.pingAfterIdle)
-                return candidate;
             try
             {
+                // a cheap look first: did the server end the session while the connection was idle (#102)
+                if (auto check = cast(IdleCheck) candidate)
+                {
+                    bool alive;
+                    try
+                        alive = check.idleConnectionAlive();
+                    catch (DbException)
+                        alive = false; // the server ended the session or the stream broke: dead, as false is
+                    if (!alive)
+                    {
+                        candidate.close(); // dead: try another one
+                        forget(candidate);
+                        continue;
+                    }
+                }
+                if (idleFor < options.pingAfterIdle)
+                    return candidate;
                 candidate.ping();
                 return candidate;
             }
@@ -523,7 +564,7 @@ version (unittest)
     import dbwire.exception : ConnectionException;
 
     /// A connection for the tests: records pings and closes.
-    private final class FakeConnection : Poolable
+    private final class FakeConnection : Poolable, IdleCheck
     {
         int id;
         bool open = true;
@@ -531,6 +572,10 @@ version (unittest)
         bool failPing;
         bool interruptPing; // throws a non-database exception, as an interrupted vibe.d task does
         int pings;
+        bool idleDead; // idleConnectionAlive: the server ended the session while idle
+        bool idleFails; // idleConnectionAlive throws a DbException
+        bool idleInterrupt; // idleConnectionAlive throws a non-database exception
+        int idleChecks;
 
         this(int id) @safe
         {
@@ -559,6 +604,16 @@ version (unittest)
         void close() @safe nothrow
         {
             open = false;
+        }
+
+        bool idleConnectionAlive() @safe
+        {
+            idleChecks++;
+            if (idleFails)
+                throw new ConnectionException("reset");
+            if (idleInterrupt)
+                throw new Exception("interrupted");
+            return !idleDead;
         }
     }
 
@@ -591,6 +646,65 @@ version (unittest)
     private FakeConnection fake(ref PoolLease lease) @trusted
     {
         return cast(FakeConnection) lease.connection; // the tests' factory makes only FakeConnections
+    }
+}
+
+// IdleCheck (#102): every idle connection is checked before it is handed out, also within pingAfterIdle, and before
+// any ping; one the server ended (false, or a DbException) is closed and replaced; other exceptions reach the caller
+@safe unittest
+{
+    import std.exception : collectException;
+
+    auto t = TestPool.create(PoolOptions.init); // pingAfterIdle 30 s: no pings here
+    t.pool.acquire(); // opens #1, returned at once
+    {
+        auto a = t.pool.acquire();
+        assert(fake(a).id == 1 && t.opened[0].idleChecks == 1 && t.opened[0].pings == 0); // checked, reused
+        fake(a).idleDead = true;
+    }
+    {
+        auto a = t.pool.acquire();
+        assert(fake(a).id == 2 && !t.opened[0].open && t.opened[0].idleChecks == 2); // #1 closed, #2 opened
+        fake(a).idleFails = true;
+    }
+    {
+        auto a = t.pool.acquire();
+        assert(fake(a).id == 3 && !t.opened[1].open);
+        fake(a).idleInterrupt = true;
+    }
+    const e = collectException(t.pool.acquire());
+    assert(e !is null && e.msg == "interrupted" && cast(const ClientException) e is null);
+    assert(!t.opened[2].open && t.pool.activeConnections == 0 && t.pool.idleConnections == 0);
+
+    // several dead idle connections: one acquire closes them all and opens a fresh one
+    t = TestPool.create(PoolOptions.init);
+    {
+        auto a = t.pool.acquire();
+        auto b = t.pool.acquire();
+        auto c = t.pool.acquire();
+        assert(fake(a).id == 1 && fake(b).id == 2 && fake(c).id == 3);
+    } // #1, #2 and #3 are idle now
+    foreach (conn; t.opened)
+        conn.idleDead = true;
+    {
+        auto a = t.pool.acquire();
+        assert(fake(a).id == 4 && t.pool.activeConnections == 1 && t.pool.idleConnections == 0);
+        foreach (conn; t.opened[0 .. 3])
+            assert(!conn.open && conn.idleChecks == 1);
+    }
+    assert(t.pool.activeConnections == 0 && t.pool.idleConnections == 1);
+
+    // a connection that fails the check is never pinged
+    auto options = PoolOptions.init;
+    options.pingAfterIdle = Duration.zero;
+    t = TestPool.create(options);
+    {
+        auto a = t.pool.acquire();
+        fake(a).idleDead = true;
+    }
+    {
+        auto a = t.pool.acquire();
+        assert(fake(a).id == 2 && t.opened[0].pings == 0 && !t.opened[0].open);
     }
 }
 
