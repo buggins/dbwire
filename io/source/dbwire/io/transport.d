@@ -80,6 +80,40 @@ interface WaitableTransport
 }
 
 /++
+A transport that can send one byte of TCP urgent data (`MSG_OOB`), outside the
+normal byte stream; Oracle Database uses it for out-of-band breaks (#107).
+
+Implemented by the Phobos and vibe.d transports, where `canSendUrgent` is true
+for TCP sockets on POSIX systems. It is false for Unix-domain sockets, and on
+Windows, whose urgent-data semantics differ. TLS streams don't implement it:
+urgent data would bypass the TLS stream.
+
+Some networks drop urgent data (Docker's userland proxy for published ports
+does), so a protocol that uses it must cope with a byte that never arrives.
++/
+interface UrgentDataTransport
+{
+    /// Whether `sendUrgent` works on this transport.
+    @property bool canSendUrgent() @safe nothrow;
+
+    /++
+    Sends `b` as TCP urgent data, without blocking. It may be called from
+    another thread (thread mode) or another task of the connection's thread
+    (fiber mode) while the owner reads; the caller serializes it with its own
+    writes. A transport that is closed meanwhile is never written to.
+
+    Returns: true when the byte was sent; false when the socket's send buffer
+    is full (`EAGAIN`, or `ENOBUFS` on macOS) and nothing was sent (the
+    connection is unaffected, e.g. for an in-band message instead, which
+    waits for room).
+    Throws: `dbwire.exception.ConnectionException` if the send fails or the
+    transport is closed; `dbwire.exception.ClientException` if
+    `canSendUrgent` is false.
+    +/
+    bool sendUrgent(ubyte b) @safe;
+}
+
+/++
 Opens a new transport to `host`:`port`, giving up after `connectTimeout`
 (`Duration.zero` or `Duration.max`: without limit).
 

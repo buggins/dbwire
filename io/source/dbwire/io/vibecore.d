@@ -27,11 +27,11 @@ import vibe.core.task : InterruptException;
 
 import dbwire.exception : ClientException, ConnectionException;
 import dbwire.io.backend : clampWait, IoBackend, IoLock, PoolSync, SleepingBackend;
-import dbwire.io.transport : Transport, WaitableTransport;
+import dbwire.io.transport : Transport, UrgentDataTransport, WaitableTransport;
 import dbwire.io.unixsocket : displayPath, PeerCredentials, socketPeerUserId, UnixSocketBackend;
 
 /// `Transport` over a vibe-core `TCPConnection` (TCP or Unix-domain).
-final class VibeTransport : Transport, WaitableTransport, PeerCredentials
+final class VibeTransport : Transport, WaitableTransport, PeerCredentials, UrgentDataTransport
 {
     private TCPConnection connection;
     private Thread owner;
@@ -123,6 +123,74 @@ final class VibeTransport : Transport, WaitableTransport, PeerCredentials
             throw e; // Task.interrupt(): propagate as is
         catch (Exception e)
             throw new ConnectionException("Socket wait failed: " ~ e.msg);
+    }
+
+    /// TCP connections on POSIX systems can send urgent data (#107).
+    @property bool canSendUrgent() @safe nothrow
+    {
+        version (Posix)
+            return !unixSocket;
+        else
+            return false;
+    }
+
+    /++
+    Sends `b` as TCP urgent data. vibe-core has no call for it, so this sends
+    on the socket directly (`send` with `MSG_OOB`). eventcore's sockets are
+    non-blocking, so a full send buffer fails instead of blocking the thread.
+    +/
+    bool sendUrgent(ubyte b) @safe
+    {
+        checkThread();
+        if (!canSendUrgent)
+            throw new ClientException("This transport can't send urgent data");
+        // a closed connection's descriptor may belong to another socket already
+        if (!connection.connected)
+            throw new ConnectionException("The connection is closed");
+        version (Posix)
+        {
+            import core.stdc.errno : EAGAIN, EINTR, ENOBUFS, errno, EWOULDBLOCK;
+            import core.sys.posix.sys.socket : MSG_OOB, send;
+            import std.socket : lastSocketError;
+
+            const fd = connection.fd;
+            static if (__traits(compiles, { import core.sys.posix.sys.socket : MSG_NOSIGNAL; }))
+            {
+                import core.sys.posix.sys.socket : MSG_NOSIGNAL;
+
+                enum flags = MSG_OOB | MSG_NOSIGNAL; // a closed peer gives EPIPE, not SIGPIPE
+            }
+            else
+            {
+                enum flags = MSG_OOB;
+                static if (__traits(compiles, { import core.sys.posix.sys.socket : SO_NOSIGPIPE; }))
+                {
+                    // no MSG_NOSIGNAL (Apple systems): the socket itself must not raise SIGPIPE
+                    import core.sys.posix.sys.socket : setsockopt, SO_NOSIGPIPE, SOL_SOCKET;
+
+                    int on = 1;
+                    (() @trusted => setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, on.sizeof))();
+                }
+            }
+            ubyte[1] data = [b];
+            for (;;)
+            {
+                // send() reads exactly the one byte of `data`, which lives on this frame
+                const n = (() @trusted => send(fd, data.ptr, 1, flags))();
+                if (n == 1)
+                    return true;
+                if (n >= 0)
+                    throw new ConnectionException("Socket send (urgent data) sent nothing");
+                const e = (() @trusted => errno)();
+                if (e == EINTR)
+                    continue;
+                if (e == EAGAIN || e == EWOULDBLOCK || e == ENOBUFS)
+                    return false; // the send buffer is full (eventcore's sockets don't block; macOS: ENOBUFS)
+                throw new ConnectionException("Socket send (urgent data) failed: " ~ lastSocketError());
+            }
+        }
+        else
+            return false; // not reached: canSendUrgent is false here
     }
 
     override void close() @safe nothrow

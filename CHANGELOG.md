@@ -6,6 +6,17 @@ All notable changes to dbwire are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- `dbwire:io`: `UrgentDataTransport`, an optional transport interface that
+  sends one byte of TCP urgent data (`MSG_OOB`), for Oracle Database's
+  out-of-band breaks (#107). `sendUrgent` never blocks (false when the send
+  buffer is full) and may be called from another thread or task while the
+  owner reads; a transport closed meanwhile is never written to. The Phobos
+  and vibe.d transports implement it; `canSendUrgent` is true for TCP sockets
+  on POSIX systems, false for Unix-domain sockets and on Windows. TLS
+  transports don't implement it.
+
 ## 0.9.10 — 2026-11-26
 
 A TLS fix for waiting on data.
