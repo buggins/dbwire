@@ -369,6 +369,12 @@ private void testEndOfStream()
     auto transport = server.connect();
     scope (exit)
         transport.close();
+    // dataAvailable reports the closed stream (#120), and checking doesn't consume it
+    const deadline = MonoTime.currTime + 5.seconds;
+    while (!transport.dataAvailable && MonoTime.currTime < deadline)
+        sleep(5.msecs);
+    foreach (i; 0 .. 3)
+        check(transport.dataAvailable, "dataAvailable doesn't report the end of the stream");
     auto buffer = new ubyte[8];
     check(transport.read(buffer) == 0, "read after the server closed did not return 0");
 }

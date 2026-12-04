@@ -1312,6 +1312,33 @@ unittest
     assert(!pair.client.dataAvailable());
 }
 
+// dataAvailable reports a peer that closed the TCP connection without close_notify (#120), and read ends
+// instead of waiting: it returns 0 or throws
+unittest
+{
+    import dbwire.exception : ConnectionException;
+    import std.exception : collectException;
+
+    if (!haveOpenSsl())
+        return;
+    auto pair = connectPair(trustingOptions());
+    scope (exit)
+        pair.close();
+    assert(pair.clientError is null && pair.serverError is null);
+    pair.server.detach().close(); // no close_notify
+    foreach (attempt; 0 .. 500)
+    {
+        if (pair.client.dataAvailable())
+            break;
+        Thread.sleep(10.msecs);
+    }
+    assert(pair.client.dataAvailable(), "the closed stream is not reported");
+    auto buffer = new ubyte[4];
+    size_t got = size_t.max;
+    const e = collectException!ConnectionException(got = pair.client.read(buffer));
+    assert(e !is null || got == 0, "read after the peer closed returned data");
+}
+
 // Server certificate verification: IP address, wrong name, untrusted CA, skipVerify, serverName
 unittest
 {

@@ -91,9 +91,13 @@ final class VibeTransport : Transport, WaitableTransport, PeerCredentials, Urgen
         {
             version (Windows)
                 return connection.peek().length > 0 || socketReadable(connection.fd);
-            else
-                return connection.dataAvailableForRead;
+            else // not dataAvailableForRead, which is false at the end of the stream (#120). With a zero timeout
+                // this is an immediate (non-blocking) recv into vibe's read buffer: read() still gets the data,
+                // and an ended or failed stream keeps reporting noMoreData on the next check.
+                return connection.waitForDataEx(Duration.zero) != WaitForDataStatus.timeout;
         }
+        catch (InterruptException e)
+            throw e; // Task.interrupt(): propagate as is, as read and write do
         catch (Exception e)
             throw new ConnectionException("Socket check failed: " ~ e.msg);
     }
