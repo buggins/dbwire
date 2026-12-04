@@ -20,11 +20,24 @@ version (Posix)
 {
     static if (__traits(compiles, { import core.sys.posix.sys.socket : MSG_DONTWAIT; }))
         private import core.sys.posix.sys.socket : msgDontWait = MSG_DONTWAIT;
-    else version (linux)
-            private enum int msgDontWait = 0x40;
-        else version (Darwin)
-            private enum int msgDontWait = 0x80;
-        else
+    else
+        private enum int msgDontWait = systemMsgDontWait();
+}
+
+// The value of MSG_DONTWAIT on systems where druntime lacks it (a template: checked only where it's used)
+private int systemMsgDontWait()()
+{
+    version (linux)
+        return 0x40;
+    else version (OSX)
+        return 0x80;
+    else version (iOS)
+        return 0x80;
+    else version (TVOS)
+        return 0x80;
+    else version (WatchOS)
+        return 0x80;
+    else
         static assert(false, "MSG_DONTWAIT is unknown for this system");
 }
 
@@ -551,18 +564,26 @@ private string portString(ushort port) @safe pure
         }
         assert(normal == ['a', 'b']);
 
-        // a full send buffer (the server doesn't read): false at once, nothing sent, instead of blocking
-        client.setTimeouts(Duration.zero, 100.msecs); // the filling writes give up
+        // a full send buffer (the server doesn't read): false at once, nothing sent, instead of blocking. The
+        // receiver's buffer takes more data after a write timed out, so fill again until both are full.
         auto chunk = new ubyte[64 * 1024];
-        foreach (i; 0 .. 10_000)
+        bool refused;
+        foreach (round; 0 .. 50)
         {
-            if (collectException!ConnectionException(client.write(chunk)) !is null)
+            client.setTimeouts(Duration.zero, 100.msecs); // the filling writes give up
+            foreach (i; 0 .. 10_000)
+            {
+                if (collectException!ConnectionException(client.write(chunk)) !is null)
+                    break;
+            }
+            client.setTimeouts(Duration.zero, 3.seconds); // a blocking send would wait this long
+            const start = MonoTime.currTime;
+            refused = !urgent.sendUrgent('!');
+            assert(MonoTime.currTime - start < 1.seconds, "sendUrgent blocked");
+            if (refused)
                 break;
         }
-        client.setTimeouts(Duration.zero, 3.seconds); // a blocking send would wait this long
-        const start = MonoTime.currTime;
-        assert(!urgent.sendUrgent('!'), "an urgent byte went into a full send buffer");
-        assert(MonoTime.currTime - start < 1.seconds);
+        assert(refused, "the send buffer never filled up");
 
         // closed: refused, the socket is never written to
         client.close();
