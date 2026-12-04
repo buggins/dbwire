@@ -32,9 +32,11 @@ interface Transport
     void write(scope const(ubyte)[] data) @safe;
 
     /++
-    Whether data from the server can be read without blocking (or the server
-    closed the stream). Used to process server messages while sending a lot of
-    data (e.g. a large insert), so that neither side blocks on a full socket buffer.
+    Whether data from the server can be read without blocking, or the stream
+    ended or failed (the next `read` then returns 0 or throws). Used to process
+    server messages while sending a lot of data (e.g. a large insert), so that
+    neither side blocks on a full socket buffer, and to notice that an idle
+    connection was closed.
     +/
     bool dataAvailable() @safe;
 

@@ -6,6 +6,16 @@ All notable changes to dbwire are documented here. The format follows
 
 ## Unreleased
 
+### Fixed
+
+- `dbwire:io`: `VibeTransport.dataAvailable` reports the end of the stream on
+  POSIX too, as the Phobos transport and the Windows branch do (#120). It used
+  vibe-core's `dataAvailableForRead`, which is false at the end of the stream,
+  so a connection the server closed without sending anything looked alive to
+  the pool's idle check (#102) in fiber mode. It also lets an interrupted
+  vibe.d task's `InterruptException` through unchanged, as `read` and `write`
+  do. The `Transport.dataAvailable` doc now says "the stream ended or failed".
+
 ## 0.9.12 — 2026-12-04
 
 A cheap check of idle pooled connections before they are handed out.
