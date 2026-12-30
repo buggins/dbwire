@@ -46,11 +46,14 @@ struct Dsn
     addresses go in brackets: `[::1]:9000`. When a key repeats, the last value wins.
 
     Throws: `ClientException` if the string does not start with `scheme://`,
-    has no host, or is malformed.
+    has no host, or is malformed. An `@` in the path or in a parameter's name
+    must be written `%40`: otherwise a password with an unescaped `/` or `?`
+    (`user:12/34@host`) would be read as a host and a path. The message quotes
+    the string without its passwords (see `redactPassword`).
     +/
     static Dsn parse(string text, string scheme) @safe
     {
-        import std.algorithm.searching : findSplit, startsWith;
+        import std.algorithm.searching : canFind, findSplit, startsWith;
         import std.array : split;
         import std.string : indexOf, lastIndexOf;
 
@@ -68,12 +71,17 @@ struct Dsn
             rest = q[0];
             query = q[2];
         }
+        string rawPath;
         const slash = rest.indexOf('/');
         if (slash >= 0)
         {
-            dsn.path = decode(rest[slash + 1 .. $], shown);
+            rawPath = rest[slash + 1 .. $];
             rest = rest[0 .. slash];
         }
+        if (hasMisplacedAt(rawPath, query))
+            throw new ClientException("Misplaced '@' in '" ~ shown ~ "' (special characters in the user name, "
+                    ~ "password and path, such as '/', '?' and '@', must be percent-encoded)");
+        dsn.path = decode(rawPath, shown);
         const at = rest.lastIndexOf('@');
         if (at >= 0)
         {
@@ -97,7 +105,14 @@ struct Dsn
             try
                 dsn.hosts ~= parseHostPort(hostPort);
             catch (ClientException e)
+            {
+                // With an '@' in a parameter's value, the "port" may be the start of a password with an unescaped
+                // '?' (user:pass?x=word@host), so only the kind of error is told: "Invalid port"
+                if (query.canFind('@'))
+                    throw new ClientException(e.msg.findSplit(" '")[0] ~ " in '" ~ shown
+                            ~ "' (if the user name or password contains '/', '?' or '@', percent-encode them)");
                 throw new ClientException(e.msg ~ " in '" ~ shown ~ "'");
+            }
         }
         return dsn;
     }
@@ -113,49 +128,97 @@ struct Dsn
     assert(dsn.params.length == 2 && dsn.params["compress"] == "lz4" && dsn.params["max_threads"] == "4");
 }
 
+// Whether the raw path or the name of a parameter has an '@': then the text before the path is probably not the
+// hosts but a user name or password with an unescaped '/' or '?'. An '@' in a value (`?user=me@server`) is fine.
+private bool hasMisplacedAt(string rawPath, string query) @safe pure
+{
+    import std.algorithm.searching : canFind, findSplit;
+    import std.array : split;
+
+    if (rawPath.canFind('@'))
+        return true;
+    foreach (pair; query.split("&"))
+        if (pair.findSplit("=")[0].canFind('@'))
+            return true;
+    return false;
+}
+
 /++
 `text` with its passwords replaced by `***`, for error messages and logs: the
 one in the user info (`db://user:***@host/db`) and the values of query
 parameters whose name contains `password` or is `pwd` or `passwd`, in any
 case and after percent-decoding (`?password=***`, `wallet_password=***`,
-`sslpassword=***`). The parts are
-found as `Dsn.parse` finds them; text without `://` is returned unchanged.
+`sslpassword=***`). In text without `://` only the parameters are looked at.
+
+A password with a `/`, `?` or `@` that should have been percent-encoded is
+hidden too: everything from the first `:` after the scheme to the last `@` is
+replaced. A string with an `@` further on, in the path or a parameter, can
+therefore lose more than its password: `db://host:1/x?mail=a@b` becomes
+`db://host:***@b`.
 +/
 string redactPassword(string text) @safe pure
 {
+    import std.algorithm.sorting : sort;
     import std.array : split;
     import std.string : indexOf, lastIndexOf;
 
     const scheme = text.indexOf("://");
-    if (scheme < 0)
-        return text;
-    const start = scheme + 3;
-    size_t end = text.length;
-    const query = text[start .. $].indexOf('?');
-    if (query >= 0)
-        end = start + query;
-    const slash = text[start .. end].indexOf('/');
-    if (slash >= 0)
-        end = start + slash;
-    string result = text[0 .. end];
-    const at = text[start .. end].lastIndexOf('@');
+    const size_t start = scheme < 0 ? 0 : scheme + 3;
+
+    size_t[2][] secrets; // the parts to hide, as [from, to]; they may overlap
+    const at = scheme < 0 ? -1 : text[start .. $].lastIndexOf('@');
     if (at >= 0)
     {
         const colon = text[start .. start + at].indexOf(':');
         if (colon >= 0)
-            result = text[0 .. start + colon + 1] ~ "***" ~ text[start + at .. end];
+            secrets ~= [start + colon + 1, start + at];
     }
-    if (query < 0)
-        return result ~ text[end .. $];
-    result ~= text[end .. start + query + 1]; // the path and the '?'
-    foreach (i, pair; text[start + query + 1 .. $].split("&"))
+    const query = text[start .. $].indexOf('?');
+    if (query >= 0)
     {
-        if (i)
-            result ~= '&';
-        const eq = pair.indexOf('=');
-        result ~= eq >= 0 && isPasswordKey(pair[0 .. eq]) ? pair[0 .. eq + 1] ~ "***" : pair;
+        size_t from = start + query + 1;
+        foreach (pair; text[from .. $].split("&"))
+        {
+            const value = passwordValue(pair);
+            if (value >= 0)
+                secrets ~= [from + value, from + pair.length];
+            from += pair.length + 1;
+        }
     }
-    return result;
+
+    secrets.sort();
+    string result;
+    size_t done; // everything before it is in the result or hidden
+    foreach (i, part; secrets)
+    {
+        if (i == 0 || part[0] > done)
+            result ~= text[done .. part[0]] ~ "***";
+        if (part[1] > done)
+            done = part[1];
+    }
+    return result ~ text[done .. $];
+}
+
+// Where the value of a password parameter starts in `pair` (`key=value`), or -1 if there is none. The query
+// may really start at a later '?', when the first one belongs to the user info's password, so a key after
+// any '?' counts.
+private ptrdiff_t passwordValue(string pair) @safe pure
+{
+    import std.string : indexOf;
+
+    size_t key;
+    for (;;)
+    {
+        const eq = pair[key .. $].indexOf('=');
+        if (eq < 0)
+            return -1;
+        if (isPasswordKey(pair[key .. key + eq]))
+            return key + eq + 1;
+        const mark = pair[key .. $].indexOf('?');
+        if (mark < 0)
+            return -1;
+        key += mark + 1;
+    }
 }
 
 // Whether a query parameter holds a password: its name, percent-decoded as `Dsn.parse` decodes it, contains
@@ -197,6 +260,10 @@ private bool isPasswordKey(string key) @safe pure
             == "oracle://u:***@h/s?wallet_password=***&x=1&SSLPassword=***&pwd=***");
     assert(redactPassword("pg://h?&a=1&&password") == "pg://h?&a=1&&password"); // empty pairs, no value
     assert(redactPassword("pg://h/db?") == "pg://h/db?");
+    // a '/', '?' or '@' in the password that should have been percent-encoded
+    assert(redactPassword("pg://app:pa/ss@db/main?x=1") == "pg://app:***@db/main?x=1");
+    assert(redactPassword("pg://app:pa?ss@db/main?pwd=z&x=1") == "pg://app:***@db/main?pwd=***&x=1");
+    assert(redactPassword("pg://app:p@a/s?s@db") == "pg://app:***@db");
     // names as Dsn.parse decodes them
     assert(redactPassword("pg://h?pass%77ord=a&%50WD=b&ssl%70assword=c&passwd=d&pa%7=e")
             == "pg://h?pass%77ord=***&%50WD=***&ssl%70assword=***&passwd=***&pa%7=e");
@@ -587,6 +654,52 @@ private string decode(string encoded, string context) @safe
         auto e = collectException!ClientException(Dsn.parse(bad, "db"));
         assert(e !is null && !e.msg.canFind("topsecret") && e.msg.canFind("***"), e.msg);
     }
+
+    // Also with an unescaped '/', '?' or '@' in it; the message then says what to do
+    foreach (bad; [
+        "db://u:top/secret@h/db", "db://u:top?secret@h/db", "db://u:top@secret:top/secret@h",
+        "db://:top/secret@h", "db://u:[top/secret@h", "db://u:top/sec%zzret@h",
+        "db://u:1/top?%zz=secret@h",
+        // what precedes the '/' or '?' is a valid port, or empty
+        "db://u:12/topsecret@h/db", "db://u:/topsecret@h", "db://u:?topsecret@h/db?x=1",
+        "db://u:12/top?secret@h", "db://u:12?top&secret@h",
+        // an '@' in the password too, or a '/' in the user name
+        "db://u:topsecret@x/topsecret@h/db", "db://u/x:topsecret@h/db", "db://u:top?x=secret@h"
+    ])
+    {
+        import std.algorithm.searching : canFind;
+        import std.exception : collectException;
+
+        auto e = collectException!ClientException(Dsn.parse(bad, "db"));
+        assert(e !is null, bad);
+        assert(!e.msg.canFind("top") && !e.msg.canFind("secret") && e.msg.canFind("***"), e.msg);
+        assert(bad.canFind("%zz") || e.msg.canFind("percent-encode"), e.msg);
+    }
+    // an '@' in a parameter's value is not an error, in a path it must be encoded
+    d = Dsn.parse("db://u:p@h:1/a%40b?user=me@server&mail=c@d", "db");
+    assert(d.password == "p" && d.hosts == [HostPort("h", 1)] && d.path == "a@b");
+    assert(d.params == ["user": "me@server", "mail": "c@d"]);
+    foreach (bad; ["db://h/a@b", "db://h?a@b=1", "db://u:p@h/a@b"])
+        assertThrown!ClientException(Dsn.parse(bad, "db"), bad);
+    {
+        import std.exception : collectExceptionMsg;
+
+        auto message = collectExceptionMsg(Dsn.parse("db://u:p@h:99999/x?user=me@server", "db"));
+        assert(message == "Invalid port in 'db://u:***@server' (if the user name or password contains '/', '?' or "
+                ~ "'@', percent-encode them)", message);
+        message = collectExceptionMsg(Dsn.parse("db://u:p@h:99999/x", "db"));
+        assert(message == "Invalid port '99999' in 'db://u:***@h:99999/x'", message);
+    }
+
+    // Redaction: overlapping, empty and repeated parts
+    assert(redactPassword("db://u:@h?pwd=") == "db://u:***@h?pwd=***");
+    assert(redactPassword("db://h?password=a:b@c&x=1") == "db://h?password=***&x=1");
+    assert(redactPassword("db://u:p@h?password=a@b&x=1") == "db://u:***&x=1");
+    assert(redactPassword("db://u:p?a&pwd=b@h/db") == "db://u:***");
+    assert(redactPassword("db://h?x=1&pwd=a?b=c&y=2") == "db://h?x=1&pwd=***&y=2");
+    assert(redactPassword("db://app@db/x?a=b@c") == "db://app@db/x?a=b@c");
+    assert(redactPassword("/svc?wallet_password=a@b&x=1") == "/svc?wallet_password=***&x=1");
+    assert(redactPassword("no scheme:p@h") == "no scheme:p@h" && redactPassword("db://") == "db://");
 
     // Value parsers
     assertThrown!ClientException(parseSeconds("t", "-1"));
