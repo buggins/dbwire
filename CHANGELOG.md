@@ -6,6 +6,14 @@ All notable changes to dbwire are documented here. The format follows
 
 ## Unreleased
 
+### Fixed
+
+- `dbwire:tls`: a client connection without a name to verify is refused with a
+  `ClientException` (#127). With an empty host and no `TlsOptions.serverName`,
+  OpenSSL checked no name and accepted any certificate of a trusted CA; a name
+  containing a zero byte was cut off there. `skipNameCheck` and `skipVerify`
+  need no name.
+
 ## 0.9.13 — 2026-12-04
 
 The vibe.d transport reports the end of the stream, which the pool's idle
