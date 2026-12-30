@@ -1,6 +1,9 @@
 /++
 Thread-mode I/O backend: blocking Phobos (`std.socket`) sockets.
 
+The transport and the backend are stable; `ThreadLock` and `ThreadPoolSync` are
+internal and may change in any release: get them from the `IoBackend`.
+
 Copyright: Copyright © 2026, Vadim Lopatin
 License:   $(LINK2 https://www.boost.org/LICENSE_1_0.txt, Boost License 1.0).
 +/

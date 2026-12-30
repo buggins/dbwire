@@ -73,6 +73,18 @@ Principles:
   application depends on it.
 - **D frontend 2.097 or newer**: DMD 2.097+, LDC 1.27+, GDC 12+.
 
+## API stability
+
+From 1.0 on, dbwire follows [semantic versioning](https://semver.org), with one
+version for all subpackages: no release within 1.x breaks the public API of any
+of them, and a symbol to be removed is first marked `deprecated` for at least
+one minor release. Until 1.0, the API may still change.
+
+- **Stable:** all documented public symbols, except those below.
+  - A public interface such as `Transport`, `IoBackend` or `Poolable` gets no new methods, because connectors and tests implement it; new abilities come as separate interfaces.
+- **Internal**, may change in any release: the lock and pool helpers `ThreadLock`, `ThreadPoolSync`, `FiberLock` and `FiberPoolSync`. Get them from `IoBackend`.
+- **Compilers:** D frontend 2.097 or newer for all of 1.x.
+
 ## License
 
 [Boost Software License 1.0](LICENSE).
