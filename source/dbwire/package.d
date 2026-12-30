@@ -31,11 +31,11 @@ public import dbwire.tls;
 public import dbwire.types;
 
 /// Library version.
-enum uint dbwireVersionMajor = 0;
+enum uint dbwireVersionMajor = 1;
 /// ditto
-enum uint dbwireVersionMinor = 9;
+enum uint dbwireVersionMinor = 0;
 /// ditto
-enum uint dbwireVersionPatch = 13;
+enum uint dbwireVersionPatch = 0;
 
 /// Library version as a string, e.g. `"0.1.0"`.
 enum string dbwireVersion = versionString(dbwireVersionMajor, dbwireVersionMinor, dbwireVersionPatch);

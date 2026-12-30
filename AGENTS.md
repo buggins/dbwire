@@ -10,7 +10,7 @@ Guidance for AI coding agents working on **dbwire**, the shared building blocks 
   - **ddbc** and **hibernated**, through `dbwire:types` (e.g. `ResultSet.getDecimal`).
 - **Repo:** `git@github.com:buggins/dbwire.git`, default branch `main`. Author Vadim Lopatin (GitHub `buggins`). dub package `dbwire`.
 - **License:** BSL-1.0.
-- **Status:** under development; roadmap issue #13 lists the stages W0–W8 (one issue each).
+- **Status:** 1.0.0 prepared on 2026-12-30: the API is stable (README, "API stability"), so breaking changes need 2.0. Still open: Decimal arithmetic (#1), Decimal in ddbc and hibernated (#8), GSSAPI/SSPI loaders (#12); roadmap issue #13.
 - **`PLAN.md` (local and optional):** the design plan is a local, untracked file, excluded through `.git/info/exclude`. If present, read it before design-level changes and keep it up to date; never `git add` it. If absent, this file and the issues are the reference.
 
 ## Workflow

@@ -48,8 +48,10 @@ struct Dsn
     Throws: `ClientException` if the string does not start with `scheme://`,
     has no host, or is malformed. An `@` in the path or in a parameter's name
     must be written `%40`: otherwise a password with an unescaped `/` or `?`
-    (`user:12/34@host`) would be read as a host and a path. The message quotes
-    the string without its passwords (see `redactPassword`).
+    (`user:12/34@host`) would be read as a host and a path. An `@` in a
+    parameter's value is allowed, so `user:12?x=34@host` is still read as the
+    host `user` and a parameter. The message quotes the string without its
+    passwords (see `redactPassword`).
     +/
     static Dsn parse(string text, string scheme) @safe
     {
@@ -276,7 +278,9 @@ the value `"true"`; empty pairs are skipped.
 
 Params:
     query = the text after `?`.
-    context = the whole string, quoted in error messages.
+    context = the text to quote in error messages, e.g. the whole string
+        without its passwords (`redactPassword`) or a description. If it is
+        empty, the invalid key or value itself is quoted, which may be a password.
 
 Throws: `ClientException` on invalid percent-encoding.
 +/
