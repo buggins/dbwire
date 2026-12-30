@@ -22,6 +22,11 @@ All notable changes to dbwire are documented here. The format follows
 - `dbwire:client`: `db://user:12/34@host/db` is refused. It was read as host
   `user`, port 12 and path `34@host/db`, so the client tried to connect to the
   wrong host (#126).
+- `dbwire:tls`: a client connection without a name to verify is refused with a
+  `ClientException` (#127). With an empty host and no `TlsOptions.serverName`,
+  OpenSSL checked no name and accepted any certificate of a trusted CA; a name
+  containing a zero byte was cut off there. `skipNameCheck` and `skipVerify`
+  need no name.
 
 ## 0.9.13 — 2026-12-04
 
