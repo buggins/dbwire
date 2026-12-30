@@ -278,7 +278,8 @@ final class TlsTransport : Transport, WaitableTransport
             (SQL Server's TDS 7.x) use TLS 1.2.
 
     Throws: `ConnectionException` if the handshake fails or the server
-    certificate is not accepted.
+    certificate is not accepted; `ClientException` if the certificate's name
+    has to be verified and both `host` and `options.serverName` are empty.
     +/
     this(Transport raw, IoBackend backend, TlsContext context, string host, const TlsOptions options,
             Duration handshakeTimeout, Transport handshakeTransport = null) @safe
@@ -633,7 +634,7 @@ final class TlsTransport : Transport, WaitableTransport
     {
         // OpenSSL objects are created and connected here; the strings are zero-terminated
         // copies, and OpenSSL copies them in turn.
-        import std.string : toStringz;
+        import std.string : indexOf, toStringz;
 
         api.errClearError(); // so that the reasons below are this connection's
         ssl = api.sslNew(context.ctx);
@@ -676,6 +677,12 @@ final class TlsTransport : Transport, WaitableTransport
             api.sslCtrl(ssl, sslCtrlSetTlsextHostname, tlsextNametypeHostName, cast(void*) peerName.toStringz);
         if (verifyName && context.verifyPeer)
         {
+            // OpenSSL takes an empty name as "check no name", and a zero byte would end the name early
+            if (peerName.length == 0)
+                throw new ClientException("No host name to verify the TLS server certificate against: "
+                        ~ "set the host or TlsOptions.serverName");
+            if (peerName.indexOf('\0') >= 0)
+                throw new ClientException("The TLS server name contains a zero byte");
             const ok = ip ? api.x509VerifyParamSet1IpAsc(api.sslGet0Param(ssl), peerName.toStringz) : api.sslSet1Host(
                     ssl, peerName.toStringz);
             if (ok != 1)
@@ -1376,6 +1383,22 @@ unittest
     auto viaIp = connectPair(renamed, "127.0.0.1");
     viaIp.close();
     assert(viaIp.clientError is null, viaIp.clientError.msg);
+
+    // without a name to verify, the connection is refused instead of skipping the check (#127)
+    foreach (name; ["", "\0", "localhost\0.example"])
+    {
+        auto nameless = connectPair(trustingOptions(), name);
+        nameless.close();
+        assert(cast(ClientException) nameless.clientError !is null, "accepted without a name to verify");
+    }
+    auto named = connectPair(renamed, ""); // serverName is enough
+    named.close();
+    assert(named.clientError is null, named.clientError.msg);
+    auto unchecked = trustingOptions();
+    unchecked.skipNameCheck = true;
+    auto chainOnly = connectPair(unchecked, "");
+    chainOnly.close();
+    assert(chainOnly.clientError is null, chainOnly.clientError.msg);
 }
 
 // The DER bytes of the first certificate in a PEM file.
