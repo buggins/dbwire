@@ -9,8 +9,7 @@ $(LI `dbwire.crypto.md4`: MD4, for NTLM;)
 $(LI `dbwire.crypto.random`: secure random bytes from the operating system.)
 )
 
-SHA-1, SHA-2, MD5 and HMAC come from Phobos (`std.digest`). Unstable until the
-connectors that use it reach 1.0.
+SHA-1, SHA-2, MD5 and HMAC come from Phobos (`std.digest`).
 
 Copyright: Copyright © 2026, Vadim Lopatin
 License:   $(LINK2 https://www.boost.org/LICENSE_1_0.txt, Boost License 1.0).

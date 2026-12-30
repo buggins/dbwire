@@ -13,6 +13,9 @@ A connection opened in fiber mode belongs to the thread (event loop) that
 opened it. Any task on that thread may use it, one at a time; using it from
 another thread throws `ClientException`.
 
+The transport and the backend are stable; `FiberLock` and `FiberPoolSync` are
+internal and may change in any release: get them from the `IoBackend`.
+
 Copyright: Copyright © 2026, Vadim Lopatin
 License:   $(LINK2 https://www.boost.org/LICENSE_1_0.txt, Boost License 1.0).
 +/
