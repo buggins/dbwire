@@ -10,12 +10,11 @@ share the parts that are not protocol-specific. Its value types (exact decimals,
 128/256-bit integers) are also meant for [ddbc](https://github.com/buggins/ddbc)
 and [hibernated](https://github.com/buggins/hibernated).
 
-> **Status: 0.9.13.** All subpackages are in place: `dbwire:types`,
+> **Status: 1.0.0.** All subpackages are in place: `dbwire:types`,
 > `dbwire:io`, `dbwire:tls`, `dbwire:crypto`, `dbwire:charset` and
-> `dbwire:client`. The API may change until 1.0, which is planned together with
-> clickhoused 1.0. The plan is tracked in the
-> [roadmap issue](https://github.com/buggins/dbwire/issues/13); changes are
-> listed in the [changelog](CHANGELOG.md).
+> `dbwire:client`. Their API is stable: see [API stability](#api-stability).
+> Changes are listed in the [changelog](CHANGELOG.md), plans in the
+> [roadmap issue](https://github.com/buggins/dbwire/issues/13).
 
 ## Connectors
 
@@ -50,7 +49,7 @@ For example, in `dub.json`:
 
 ```json
 "dependencies": {
-    "dbwire:types": "~>0.9.0"
+    "dbwire:types": "~>1.0"
 }
 ```
 
@@ -75,10 +74,10 @@ Principles:
 
 ## API stability
 
-From 1.0 on, dbwire follows [semantic versioning](https://semver.org), with one
+dbwire follows [semantic versioning](https://semver.org), with one
 version for all subpackages: no release within 1.x breaks the public API of any
 of them, and a symbol to be removed is first marked `deprecated` for at least
-one minor release. Until 1.0, the API may still change.
+one minor release.
 
 - **Stable:** all documented public symbols, except those below.
   - A public interface such as `Transport`, `IoBackend` or `Poolable` gets no new methods, because connectors and tests implement it; new abilities come as separate interfaces.

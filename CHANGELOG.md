@@ -6,6 +6,12 @@ All notable changes to dbwire are documented here. The format follows
 
 ## Unreleased
 
+## 1.0.0 — 2026-12-30
+
+The first stable release: no release within 1.x breaks the public API of any
+subpackage. It also fixes two security bugs, a password shown in error messages
+and a TLS connection without a name check, so upgrading is recommended.
+
 ### Changed
 
 - `dbwire:client`: `Dsn.parse` refuses an unescaped `@` in the path and in a
@@ -21,12 +27,31 @@ All notable changes to dbwire are documented here. The format follows
   in text without `://`; the message says what must be percent-encoded.
 - `dbwire:client`: `db://user:12/34@host/db` is refused. It was read as host
   `user`, port 12 and path `34@host/db`, so the client tried to connect to the
-  wrong host (#126).
+  wrong host (#126). `db://user:12?x=34@host/db` is still read that way,
+  because an `@` in a parameter's value is allowed: percent-encode passwords.
 - `dbwire:tls`: a client connection without a name to verify is refused with a
   `ClientException` (#127). With an empty host and no `TlsOptions.serverName`,
   OpenSSL checked no name and accepted any certificate of a trusted CA; a name
   containing a zero byte was cut off there. `skipNameCheck` and `skipVerify`
   need no name.
+
+### Documentation
+
+- The README has a section "API stability": semantic versioning with one
+  version for all subpackages, the supported compilers, and what is stable or
+  internal. `dbwire:crypto` and `dbwire:charset` are stable too. Only the lock
+  and pool helpers `ThreadLock`, `ThreadPoolSync`, `FiberLock` and
+  `FiberPoolSync` are internal (#124).
+
+### Upgrading
+
+- A dependency such as `~>0.9.13` doesn't accept 1.0: change it to `~>1.0`. All
+  packages of a project that use dbwire must accept 1.0, so update the
+  connectors together.
+- Write an `@` in the path of a connection string as `%40`.
+- A program that opens TLS connections with an empty host must set the host or
+  `TlsOptions.serverName`, or turn the name check off with `skipNameCheck`.
+- `redactPassword` hides more than before, so its text can differ.
 
 ## 0.9.13 — 2026-12-04
 
