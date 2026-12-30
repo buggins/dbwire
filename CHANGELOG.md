@@ -6,8 +6,22 @@ All notable changes to dbwire are documented here. The format follows
 
 ## Unreleased
 
+### Changed
+
+- `dbwire:client`: `Dsn.parse` refuses an unescaped `@` in the path and in a
+  parameter's name (#126): `db://host/a@b` must be written `db://host/a%40b`.
+  In a parameter's value (`?user=me@server`) it still needs no encoding.
+
 ### Fixed
 
+- `dbwire:client`: errors about a connection string no longer show a password
+  with an unescaped `/` or `?` (#126). `db://user:pa/ss@host/db` gave "Invalid
+  port 'pa' in 'db://user:pa/ss@host/db'". `redactPassword` now hides
+  everything from the first `:` to the last `@`, and password parameters also
+  in text without `://`; the message says what must be percent-encoded.
+- `dbwire:client`: `db://user:12/34@host/db` is refused. It was read as host
+  `user`, port 12 and path `34@host/db`, so the client tried to connect to the
+  wrong host (#126).
 - `dbwire:tls`: a client connection without a name to verify is refused with a
   `ClientException` (#127). With an empty host and no `TlsOptions.serverName`,
   OpenSSL checked no name and accepted any certificate of a trusted CA; a name
